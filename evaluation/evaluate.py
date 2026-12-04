@@ -1,0 +1,116 @@
+"""Evaluate summaries of one consultation.
+
+Steps:
+  0. Only the first MAX_WORDS = 250 words of each summary are evaluated: words are counted with text.split() (runs of
+     spaces, tabs and line breaks separate words) and the text is cut after the 250th word, keeping its line breaks.
+     results.csv gives each summary's word count and whether it was cut.
+  1. Each summary sentence is rewritten as statements ("We should ..."), one for each demand it reports, by Qwen3-30B-A3B (pinned) through Ollama
+     (evaluation/statements.py). Outputs are cached per sentence in <out>/statements.json. Sentences that report no
+     demand give no statements and are left out; results.csv counts them.
+  2. Every statement is scored against every proposal (English text, <data>/proposals_en.csv) with AlignScore-base
+     in both directions; the larger score is kept (evaluation/alignscore.py). Cached in <out>/scores.csv.
+  3. Precision, recall, F1 and the democratic metrics averaged over thresholds 0.80-0.99 (evaluation/metrics.py),
+     using the vote matrix <data>/participants_proposals_matrix.csv.
+Output: <out>/results.csv, one row per summary.
+
+Usage: python -m evaluation.evaluate --data data/eurhope --out results/eurhope SUMMARY.txt [SUMMARY.txt ...]
+"""
+
+import argparse
+import json
+import re
+from pathlib import Path
+
+import pandas as pd
+from tqdm import tqdm
+
+from evaluation.statements import ask, split_sentences, unload
+from evaluation.metrics import Votes, evaluate
+
+MAX_WORDS = 250
+
+
+def truncate(text):
+    """text up to the end of its MAX_WORDS-th word (words as in str.split()), whitespace kept."""
+    words = list(re.finditer(r"\S+", text))
+    return text[:words[MAX_WORDS - 1].end()] if len(words) > MAX_WORDS else text
+
+
+def statements(summaries, out):
+    """One row per statement: summary, statement id, text. The LLM is called only for sentences not yet cached."""
+    cache = out / "statements.json"
+    store = json.loads(cache.read_text()) if cache.exists() else {}
+    sents = [(name, s) for name, text in summaries.items() for s in split_sentences(text)]
+    new = list(dict.fromkeys(s for _, s in sents if s not in store))
+    for s in tqdm(new, desc="LLM statements"):
+        store[s] = json.loads(ask(s))["claims"]
+        cache.write_text(json.dumps(store, indent=1, ensure_ascii=False))
+    if new:
+        unload()
+    rows, count, sent = [], {}, []
+    for name, s in sents:
+        items = [c.strip().rstrip(".") + "." for c in store[s] if c.strip()]
+        sent.append({"summary": name, "sentence": s, "n_statements": len(items)})
+        for c in items:
+            count[name] = count.get(name, 0) + 1
+            rows.append({"summary": name, "statement": f"s{count[name]}", "text": c})
+    return pd.DataFrame(rows, columns=["summary", "statement", "text"]), pd.DataFrame(sent)
+
+
+def scores(units, proposals, out):
+    """One row per statement x proposal, with AlignScore in both directions. Reuses the cache for known pairs."""
+    path = out / "scores.csv"
+    pairs = units.merge(proposals[["proposal_id", "content_en"]], how="cross")
+    old = pd.read_csv(path) if path.exists() else pd.DataFrame(columns=["text", "proposal_id", "p2h", "h2p"])
+    old = old[["text", "proposal_id", "p2h", "h2p"]].drop_duplicates(["text", "proposal_id"])
+    pairs = pairs.merge(old, on=["text", "proposal_id"], how="left")
+    todo = pairs[pairs.p2h.isna()]
+    if len(todo):
+        import torch
+        from evaluation.alignscore import make_scorer
+        device = "cuda" if torch.cuda.is_available() else "mps" if torch.backends.mps.is_available() else "cpu"
+        scorer, n = make_scorer(device), 2048
+        for i in tqdm(range(0, len(todo), n), desc=f"AlignScore ({device})"):
+            c = todo.iloc[i:i + n]
+            pairs.loc[c.index, "p2h"] = scorer.score(c.content_en.tolist(), c.text.tolist())
+            pairs.loc[c.index, "h2p"] = scorer.score(c.text.tolist(), c.content_en.tolist())
+    pairs = pairs.drop(columns="content_en")
+    pairs.to_csv(path, index=False)
+    return pairs
+
+
+def main():
+    ap = argparse.ArgumentParser(description="Evaluate summaries of one consultation.")
+    ap.add_argument("--data", required=True, help="consultation folder (proposals_en.csv, participants_proposals_matrix.csv)")
+    ap.add_argument("--out", required=True, help="output folder")
+    ap.add_argument("summaries", nargs="+", help="summary text files (plain English text)")
+    a = ap.parse_args()
+    data, out = Path(a.data), Path(a.out)
+    out.mkdir(parents=True, exist_ok=True)
+    summaries, n_words = {}, {}
+    for f in map(Path, a.summaries):
+        name = f.stem if f.stem not in summaries else str(f)
+        text = f.read_text()
+        n_words[name] = len(text.split())
+        summaries[name] = truncate(text)
+    units, sents = statements(summaries, out)
+    sc = scores(units, pd.read_csv(data / "proposals_en.csv"), out)
+    sc["score"] = sc[["p2h", "h2p"]].max(axis=1)
+    votes = Votes(data / "participants_proposals_matrix.csv")
+    rows = []
+    for name in summaries:
+        g, sg = sc[sc.summary == name], sents[sents.summary == name]
+        S = (g.pivot(index="proposal_id", columns="statement", values="score") if len(g)
+             else pd.DataFrame(index=list(votes.pos)))
+        rows.append({"summary": name, "n_words": n_words[name], "truncated": n_words[name] > MAX_WORDS,
+                     "n_sentences": len(sg),
+                     "n_sentences_without_statements": int((sg.n_statements == 0).sum()), **evaluate(S, votes)})
+    res = pd.DataFrame(rows)
+    res.to_csv(out / "results.csv", index=False)
+    pd.set_option("display.width", 200)
+    print(res.round(3).to_string(index=False))
+    print(f"\nResults: {out / 'results.csv'}")
+
+
+if __name__ == "__main__":
+    main()
