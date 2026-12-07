@@ -142,4 +142,4 @@ run_submission.sh   set up, run and evaluate a submission
 - Shared task inquiries and system submissions: multidems2027-shared-task@googlegroups.com
 - General workshop inquiries: multidems@googlegroups.com
 
-For more information on the MultiDems Workshop, visit the [workshop website](https://multidems.github.io/).
+For more information on the MultiDems Workshop, visit the [workshop website](https://sites.google.com/view/multidems/home).
