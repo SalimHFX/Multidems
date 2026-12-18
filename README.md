@@ -77,9 +77,10 @@ Participants can evaluate their systems locally using the provided evaluation pi
 ./evaluate.sh DATA_DIR SUMMARY.txt [SUMMARY.txt ...]
 ```
 
-The evaluation asks two questions of each summary: which proposals does it include, and who do those proposals represent? It works in three steps:
+The evaluation asks two questions of each summary: which proposals does it include, and who do those proposals represent? It works in four steps:
 
-1. An LLM (Qwen3-30B-A3B, run locally through Ollama at a fixed version) rewrites each summary sentence as statements in the proposals' own form, one for each demand it reports. Sentences that report no demand, such as those that only list themes, are left out. For example, "Several proposals call for supporting small businesses" becomes "We should support small businesses."
+0. **Coherence.** An LLM (Qwen3-30B-A3B, run locally through Ollama at a fixed version) rates the coherence of the summary from 1 to 5, using the definition given to the expert annotators of SummEval (Fabbri et al., 2021): the summary should be well structured and build from sentence to sentence, not be a heap of related information. The score is reported alongside the other metrics.
+1. The same LLM rewrites each summary sentence as statements in the proposals' own form, one for each demand it reports. Sentences that report no demand, such as those that only list themes, are left out. For example, "Several proposals call for supporting small businesses" becomes "We should support small businesses." The LLM then checks each statement and removes empty ones, which do not say what should be done ("We should reduce.", "We should change something."). General statements such as "We should cooperate." are kept. Removed statements count neither for nor against the summary.
 
 2. AlignScore scores every statement against every proposal (English translations).
 
@@ -94,7 +95,7 @@ The evaluation asks two questions of each summary: which proposals does it inclu
 
    A proposal counts as included if its best score exceeds a threshold *t*. The democratic metrics are computed at each of the 20 thresholds *t* = 0.80, 0.81, 0.82, …, 0.99 (steps of 0.01) and averaged, so they reward wording that covers many proposals and penalise wording too vague to match any proposal closely.
 
-`results.csv` has one row per summary, with `n_words` (the summary's length before it is cut to 250 words), `truncated`, `precision`, `recall`, `f1`, `agreement`, `represented` and `gap`.
+`results.csv` has one row per summary, with `n_words` (the summary's length before it is cut to 250 words), `truncated`, `coherence` (1-5), `n_statements_removed` (empty statements), `precision`, `recall`, `f1`, `agreement`, `represented` and `gap`.
 
 The method of each step is described in the docstrings of `evaluation/`.
 
@@ -131,7 +132,7 @@ All submission deadlines are at 11:59 PM Anywhere on Earth (AoE).
 ```
 data/               consultations
 submission/         your summariser (template: setup.sh, summarise.sh, README.md)
-evaluation/         the evaluation (statements.py, alignscore.py, metrics.py, evaluate.py)
+evaluation/         the evaluation (statements.py, checks.py, alignscore.py, metrics.py, evaluate.py)
 setup.sh            evaluation environment
 evaluate.sh         evaluate summary files
 run_submission.sh   set up, run and evaluate a submission

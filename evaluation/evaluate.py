@@ -4,9 +4,13 @@ Steps:
   0. Only the first MAX_WORDS = 250 words of each summary are evaluated: words are counted with text.split() (runs of
      spaces, tabs and line breaks separate words) and the text is cut after the 250th word, keeping its line breaks.
      results.csv gives each summary's word count and whether it was cut.
+     The LLM rates the coherence of the evaluated text, 1-5 (evaluation/checks.py; cached in <out>/coherence.json).
   1. Each summary sentence is rewritten as statements ("We should ..."), one for each demand it reports, by Qwen3-30B-A3B (pinned) through Ollama
      (evaluation/statements.py). Outputs are cached per sentence in <out>/statements.json. Sentences that report no
      demand give no statements and are left out; results.csv counts them.
+     Each statement is then checked by the LLM (evaluation/checks.py; one call per statement; cached in
+     <out>/empty.json). Empty statements ("We should reduce.", "We should change something.") are removed and not
+     scored: they count neither for nor against the summary. results.csv counts them (n_statements_removed).
   2. Every statement is scored against every proposal (English text, <data>/proposals_en.csv) with AlignScore-base
      in both directions; the larger score is kept (evaluation/alignscore.py). Cached in <out>/scores.csv.
   3. Precision, recall, F1 and the democratic metrics averaged over thresholds 0.80-0.99 (evaluation/metrics.py),
@@ -24,6 +28,7 @@ from pathlib import Path
 import pandas as pd
 from tqdm import tqdm
 
+from evaluation.checks import coherence, is_empty
 from evaluation.statements import ask, split_sentences, unload
 from evaluation.metrics import Votes, evaluate
 
@@ -45,8 +50,6 @@ def statements(summaries, out):
     for s in tqdm(new, desc="LLM statements"):
         store[s] = json.loads(ask(s))["claims"]
         cache.write_text(json.dumps(store, indent=1, ensure_ascii=False))
-    if new:
-        unload()
     rows, count, sent = [], {}, []
     for name, s in sents:
         items = [c.strip().rstrip(".") + "." for c in store[s] if c.strip()]
@@ -54,7 +57,20 @@ def statements(summaries, out):
         for c in items:
             count[name] = count.get(name, 0) + 1
             rows.append({"summary": name, "statement": f"s{count[name]}", "text": c})
-    return pd.DataFrame(rows, columns=["summary", "statement", "text"]), pd.DataFrame(sent)
+    units = pd.DataFrame(rows, columns=["summary", "statement", "text"])
+    units["is_empty"] = units.text.map(cached(out / "empty.json", list(units.text), is_empty, "LLM empty check"))
+    return units, pd.DataFrame(sent)
+
+
+def cached(path, keys, fn, desc):
+    """{key: fn(key)}, calling fn only for keys not yet in the JSON cache at path."""
+    store = json.loads(path.read_text()) if path.exists() else {}
+    new = [k for k in dict.fromkeys(keys) if k not in store]
+    for i, k in enumerate(tqdm(new, desc=desc, total=len(new))):
+        store[k] = fn(k)
+        if i % 20 == 19 or i == len(new) - 1:
+            path.write_text(json.dumps(store, indent=1, ensure_ascii=False))
+    return {k: store[k] for k in keys}
 
 
 def scores(units, proposals, out):
@@ -93,18 +109,22 @@ def main():
         text = f.read_text()
         n_words[name] = len(text.split())
         summaries[name] = truncate(text)
+    coh = cached(out / "coherence.json", list(summaries.values()), coherence, "LLM coherence")
     units, sents = statements(summaries, out)
-    sc = scores(units, pd.read_csv(data / "proposals_en.csv"), out)
+    unload()  # free the LLM's memory before AlignScore loads
+    kept = units[~units.is_empty].drop(columns="is_empty")
+    sc = scores(kept, pd.read_csv(data / "proposals_en.csv"), out)
     sc["score"] = sc[["p2h", "h2p"]].max(axis=1)
     votes = Votes(data / "participants_proposals_matrix.csv")
     rows = []
     for name in summaries:
-        g, sg = sc[sc.summary == name], sents[sents.summary == name]
+        g, sg, u = sc[sc.summary == name], sents[sents.summary == name], units[units.summary == name]
         S = (g.pivot(index="proposal_id", columns="statement", values="score") if len(g)
              else pd.DataFrame(index=list(votes.pos)))
         rows.append({"summary": name, "n_words": n_words[name], "truncated": n_words[name] > MAX_WORDS,
-                     "n_sentences": len(sg),
-                     "n_sentences_without_statements": int((sg.n_statements == 0).sum()), **evaluate(S, votes)})
+                     "coherence": coh[summaries[name]],
+                     "n_sentences": len(sg), "n_sentences_without_statements": int((sg.n_statements == 0).sum()),
+                     "n_statements_removed": int(u.is_empty.sum()), **evaluate(S, votes)})
     res = pd.DataFrame(rows)
     res.to_csv(out / "results.csv", index=False)
     pd.set_option("display.width", 200)
