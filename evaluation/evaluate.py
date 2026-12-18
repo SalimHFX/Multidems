@@ -48,7 +48,7 @@ def statements(summaries, out):
     sents = [(name, s) for name, text in summaries.items() for s in split_sentences(text)]
     new = list(dict.fromkeys(s for _, s in sents if s not in store))
     for s in tqdm(new, desc="LLM statements"):
-        store[s] = json.loads(ask(s))["claims"]
+        store[s] = json.loads(ask(s)).get("claims", [])  # no "claims" key: no statements
         cache.write_text(json.dumps(store, indent=1, ensure_ascii=False))
     rows, count, sent = [], {}, []
     for name, s in sents:
@@ -58,7 +58,8 @@ def statements(summaries, out):
             count[name] = count.get(name, 0) + 1
             rows.append({"summary": name, "statement": f"s{count[name]}", "text": c})
     units = pd.DataFrame(rows, columns=["summary", "statement", "text"])
-    units["is_empty"] = units.text.map(cached(out / "empty.json", list(units.text), is_empty, "LLM empty check"))
+    judged = cached(out / "empty.json", list(units.text), is_empty, "LLM empty check")
+    units["is_empty"] = units.text.map(judged).astype(bool)  # astype: an empty column would otherwise be float
     return units, pd.DataFrame(sent)
 
 
@@ -112,7 +113,7 @@ def main():
     coh = cached(out / "coherence.json", list(summaries.values()), coherence, "LLM coherence")
     units, sents = statements(summaries, out)
     unload()  # free the LLM's memory before AlignScore loads
-    kept = units[~units.is_empty].drop(columns="is_empty")
+    kept = units.loc[~units.is_empty, ["summary", "statement", "text"]]
     sc = scores(kept, pd.read_csv(data / "proposals_en.csv"), out)
     sc["score"] = sc[["p2h", "h2p"]].max(axis=1)
     votes = Votes(data / "participants_proposals_matrix.csv")
