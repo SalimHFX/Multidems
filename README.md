@@ -121,8 +121,8 @@ All papers must use the official [ACL formatting templates](https://github.com/a
 |---|---|
 | Data release | November 20, 2026 |
 | Competition launch | December 4, 2026 |
-| **System submission deadline** | **December 25, 2026** |
-| System-description paper submission deadline | January 15, 2027 |
+| **System submission deadline** | **January 3, 2027** |
+| System-description paper submission deadline | January 20, 2027 |
 | Notification of acceptance | Late January 2027 |
 
 All submission deadlines are at 11:59 PM Anywhere on Earth (AoE).
