@@ -101,7 +101,7 @@ The method of each step is described in the docstrings of `evaluation/`.
 
 ### Leaderboard and metric trade-offs
 
-The final leaderboard will be computed after the submission deadline, using **F1 as the official ranking metric**. All systems will also be evaluated and compared individually across the other evaluation metrics.
+The final leaderboard will be computed after the submission deadline using a **composite score that combines F1, coherence, and democratic representation metrics**. The exact aggregation method will be announced before the final evaluation. Individual scores for all evaluation metrics will also be reported to highlight trade-offs between different dimensions of summary quality.
 
 Importantly, trade-offs between metrics are expected and constitute a central motivation for this shared task: different principles of democratic representation may conflict, and optimizing one criterion may compromise another.
 
